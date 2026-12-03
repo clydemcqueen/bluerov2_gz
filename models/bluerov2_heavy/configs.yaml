@@ -1,5 +1,6 @@
 model_name: "bluerov2_heavy"
 base_mass: 13.0
+buoyancy_density: 997.0
 control_method: 0
 bounding_box:
   x: 0.457

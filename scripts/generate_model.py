@@ -264,7 +264,7 @@ def get_model_params_from_config(config_path: str) -> ModelParams:
         collision = (
             bounding_x,
             bounding_y,
-            displaced_mass / (bounding_x * bounding_y * fluid_density),
+            displaced_mass / (bounding_x * bounding_y * config.get("buoyancy_density", fluid_density)),
         )
 
         # base_link inertia
@@ -382,7 +382,7 @@ def generate_model(input_path: str, output_path: str, config_path: str) -> None:
         pattern,
         lambda m: str(
             round(params[m.group(1)], 3)
-            if isinstance(params[m.group(1)], float)
+            if isinstance(params[m.group(1)], float) and m.group(1) != "collision_z"
             else params[m.group(1)]
         ),
         s,
