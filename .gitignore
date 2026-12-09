@@ -4,3 +4,5 @@ cmake-build-debug/
 .vscode/
 .mypy_cache/
 venv/
+.venv/
+runs/

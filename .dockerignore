@@ -1,3 +1,10 @@
+.git/
+venv/
+.venv/
+runs/
+images/
+models/
+worlds/
 .idea/
 cmake-build-*
 .cmake-build-*

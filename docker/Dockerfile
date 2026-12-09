@@ -1,13 +1,15 @@
-FROM ubuntu:22.04 AS base
+FROM ubuntu:24.04 AS base
 
 ARG USERNAME=bluerov2
 ARG USER_UID=1000
 ARG USER_GID=$USER_UID
+ARG RENDER_GID=992
 ARG DEBIAN_FRONTEND=noninteractive
+ARG ARDUPILOT_GAZEBO_REF=cc0290d
 
-RUN apt-get update && apt-get upgrade -y
+SHELL ["/bin/bash", "-c"]
 
-# Install language
+# Install locale
 RUN apt-get update \
   && apt-get -y --quiet --no-install-recommends install \
     locales \
@@ -20,56 +22,51 @@ ENV LANG=en_US.UTF-8
 RUN ln -fs /usr/share/zoneinfo/UTC /etc/localtime \
   && apt-get update \
   && apt-get -y --quiet --no-install-recommends install \
-     tzdata \
+    tzdata \
   && dpkg-reconfigure --frontend noninteractive tzdata \
   && rm -rf /var/lib/apt/lists/*
 
-# Install a few handy tools
+# Install base tools and graphics/Mesa libraries
 RUN apt-get update \
   && apt-get -y --quiet --no-install-recommends install \
     bash-completion \
     build-essential \
+    ca-certificates \
+    cmake \
+    curl \
     git \
-    glmark2 \
     gnupg \
     iputils-ping \
     lsb-release \
-    mlocate \
-    software-properties-common \
+    pkg-config \
+    python3-pip \
+    python3-venv \
     sudo \
-    wget \
     vim \
-  && rm -rf /var/lib/apt/lists/*
-
-# Install Gazebo Harmonic
-RUN wget https://packages.osrfoundation.org/gazebo.gpg -O /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg
-RUN echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null
-RUN apt-get update \
-  && apt-get -y --quiet --no-install-recommends install \
-    gz-harmonic \
-  && rm -rf /var/lib/apt/lists/*
-
-# Install NVIDIA software
-RUN apt-get update \
- && apt-get -y --quiet --no-install-recommends install \
+    wget \
     libglvnd0 \
     libgl1 \
     libglx0 \
     libegl1 \
+    libgl1-mesa-dri \
+    libqt5svg5 \
+    mesa-utils \
     libxext6 \
     libx11-6 \
-  && rm -rf /var/lib/apt/lists/* \
-ENV NVIDIA_VISIBLE_DEVICES=all
-ENV NVIDIA_DRIVER_CAPABILITIES=graphics,utility,compute
-ENV QT_X11_NO_MITSHM=1
+  && rm -rf /var/lib/apt/lists/*
 
-# Install some ardupilot and ardupilot_gazebo prereqs (libgz-sim8-dev is for gz harmonic)
-RUN apt-get update \
+# Install Gazebo Harmonic, Python gz bindings, and ardupilot_gazebo prerequisites
+RUN wget -qO /usr/share/keyrings/pkgs-osrf-archive-keyring.gpg https://packages.osrfoundation.org/gazebo.gpg \
+  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/pkgs-osrf-archive-keyring.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/gazebo-stable.list > /dev/null \
+  && apt-get update \
   && apt-get -y --quiet --no-install-recommends install \
-    python3-wxgtk4.0 \
-    rapidjson-dev \
-    xterm \
+    gz-harmonic \
     libgz-sim8-dev \
+    cppzmq-dev \
+    python3-gz-transport13 \
+    python3-gz-msgs10 \
+    python3-gz-math7 \
+    rapidjson-dev \
     libopencv-dev \
     libgstreamer1.0-dev \
     libgstreamer-plugins-base1.0-dev \
@@ -78,62 +75,44 @@ RUN apt-get update \
     gstreamer1.0-gl \
   && rm -rf /var/lib/apt/lists/*
 
-# Create a non-root user
-# Required for ArduSub install, but generally a good idea
-RUN groupadd --gid $USER_GID $USERNAME \
+# Create a non-root user (remove default 'ubuntu' user at UID 1000 first)
+# Ensure render GID exists to avoid 'groups: cannot find name for group ID ...'
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+  && (groupmod -g $RENDER_GID render 2>/dev/null || groupadd -f -g $RENDER_GID render) \
+  && (getent group $USER_GID >/dev/null || groupadd --gid $USER_GID $USERNAME) \
   && useradd -s /bin/bash --uid $USER_UID --gid $USER_GID -m $USERNAME \
-  && echo $USERNAME ALL=\(root\) NOPASSWD:ALL > /etc/sudoers.d/$USERNAME \
+  && echo "$USERNAME ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/$USERNAME \
   && chmod 0440 /etc/sudoers.d/$USERNAME \
-  && echo "\n# Added by bluerov2_gz Dockerfile:" >> /home/$USERNAME/.bashrc \
+  && echo -e "\n# Added by bluerov2_gz Dockerfile:" >> /home/$USERNAME/.bashrc \
   && echo "source /usr/share/bash-completion/completions/git" >> /home/$USERNAME/.bashrc
 
-# Switch to our new user
 USER $USERNAME
 ENV USER=$USERNAME
-
-# Clone ArduSub code
-WORKDIR /home/$USERNAME
-RUN git clone https://github.com/ArduPilot/ardupilot.git --recurse-submodules
-
-# Install ArduSub prereqs (this also appends to .bashrc)
-WORKDIR /home/$USERNAME/ardupilot
-ENV SKIP_AP_EXT_ENV=1 SKIP_AP_GRAPHIC_ENV=1 SKIP_AP_COV_ENV=1 SKIP_AP_GIT_CHECK=1
-RUN Tools/environment_install/install-prereqs-ubuntu.sh -y
-
-# Build ArduSub
-# Note: waf will capture all of the environment variables in ardupilot/.lock-waf_linux_build.
-# Any change to enviroment variables will cause a re-build.
-# To avoid this call sim_vehicle.py with the "--no-rebuild" option.
-WORKDIR /home/$USERNAME/ardupilot
-RUN modules/waf/waf-light configure --board sitl \
-  && modules/waf/waf-light build --target bin/ardusub
-
-# Clone ardupilot_gazebo code
-WORKDIR /home/$USERNAME
-RUN git clone https://github.com/ArduPilot/ardupilot_gazebo.git
-
-# Build for Gazebo Harmonic, define this before building ardupilot_gazebo
 ENV GZ_VERSION=harmonic
 
-# Build ardupilot_gazebo
-RUN [ "/bin/bash" , "-c" , " \
-  cd ardupilot_gazebo \
-  && git checkout 4b30a3d8 \
+# Build ardupilot_gazebo standalone (no ROS 2)
+WORKDIR /home/$USERNAME
+RUN git clone --branch ros2 https://github.com/ArduPilot/ardupilot_gazebo.git \
+  && cd ardupilot_gazebo \
+  && git checkout "$ARDUPILOT_GAZEBO_REF" \
   && mkdir build \
   && cd build \
   && cmake .. -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  && make -j4" ]
+  && make -j"$(nproc)"
 
-# Copy bluerov2_gz code
-WORKDIR /home/$USERNAME/bluerov2_gz
-COPY --chown=$USER_UID:$USER_GID . .
+# Create Python venv inheriting system gz.* packages
+COPY --chown=$USER_UID:$USER_GID docker/requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /home/$USERNAME/venv --system-site-packages \
+  && /home/$USERNAME/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+  && rm /tmp/requirements.txt
 
-# Set up the environment
-WORKDIR /home/$USERNAME
-RUN echo "export PATH=/home/$USERNAME/.local/bin:\$PATH" >> /home/$USERNAME/.bashrc \
-  && echo "export PATH=/home/$USERNAME/.local/lib/python3.10/site-packages:\$PATH" >> /home/$USERNAME/.bashrc \
-  && echo "export GZ_SIM_SYSTEM_PLUGIN_PATH=/home/$USERNAME/ardupilot_gazebo/build" >> /home/$USERNAME/.bashrc \
-  && echo "export GZ_SIM_RESOURCE_PATH=/home/$USERNAME/bluerov2_gz/models:/home/$USERNAME/bluerov2_gz/worlds" >> /home/$USERNAME/.bashrc
+ENV VIRTUAL_ENV="/home/$USERNAME/venv"
+ENV PATH="$VIRTUAL_ENV/bin:${PATH}"
+ENV GZ_SIM_SYSTEM_PLUGIN_PATH="/home/$USERNAME/ardupilot_gazebo/build"
+ENV GZ_SIM_RESOURCE_PATH="/workspace/bluerov2_gz/models:/workspace/bluerov2_gz/worlds:/home/$USERNAME/ardupilot_gazebo/models:/home/$USERNAME/ardupilot_gazebo/worlds"
+ENV NVIDIA_VISIBLE_DEVICES=all
+ENV NVIDIA_DRIVER_CAPABILITIES=graphics,utility,compute
+ENV QT_X11_NO_MITSHM=1
 
-# Required to use the --console option on sim_vehicle.py
-# RUN pip3 install matplotlib
+WORKDIR /workspace/bluerov2_gz
+CMD ["/bin/bash"]
