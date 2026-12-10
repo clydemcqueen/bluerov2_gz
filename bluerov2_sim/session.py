@@ -167,6 +167,123 @@ class GazeboSimSession:
             return 0.0
         return sim_dt / wall_dt
 
+    def dive_to_z(
+        self,
+        target_z: float,
+        mode: str = "ALT_HOLD",
+        tolerance_m: float = 0.25,
+        settle_sim_s: float = 1.5,
+        sim_timeout_s: float = 30.0,
+    ) -> float:
+        """Heave in ALT_HOLD/SURFTRAK until Gazebo ENU z is within tolerance_m of target_z."""
+        assert self.gz is not None and self.mav is not None
+        self.mav.set_mode(mode, sim_timeout_s=15.0)
+        last_send_t = -1e9
+
+        def _drive() -> None:
+            nonlocal last_send_t
+            now_t = self.gz.sim_time
+            if now_t - last_send_t >= 0.2:
+                pose = self.gz.latest_pose
+                rc3 = 1500
+                if pose is not None and abs(pose.z - target_z) > tolerance_m:
+                    rc3 = 1350 if pose.z > target_z else 1650
+                self.mav.send_rc_override(
+                    {1: 1500, 2: 1500, 3: rc3, 4: 1500, 5: 1500, 6: 1500}
+                )
+                last_send_t = now_t
+
+        self.mav.wait_until(
+            lambda: self.gz.latest_pose is not None and abs(self.gz.latest_pose.z - target_z) <= tolerance_m,
+            sim_timeout_s=sim_timeout_s,
+            desc=f"ENU z={target_z:.2f}±{tolerance_m:.2f} m",
+            on_poll=_drive,
+        )
+        self.mav.hold_rc_override(
+            {1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 1500, 6: 1500},
+            duration_sim_s=settle_sim_s,
+        )
+        assert self.gz.latest_pose is not None
+        return self.gz.latest_pose.z
+
+    def dive_to_range(
+        self,
+        target_range_m: float,
+        mode: str = "ALT_HOLD",
+        tolerance_m: float = 0.3,
+        settle_sim_s: float = 1.5,
+        sim_timeout_s: float = 30.0,
+    ) -> float:
+        """Heave in mode until MAVLink rangefinder is within tolerance_m of target_range_m."""
+        assert self.gz is not None and self.mav is not None
+        self.mav.set_mode(mode, sim_timeout_s=15.0)
+        self.mav.wait_rangefinder(sim_timeout_s=15.0)
+        last_send_t = -1e9
+
+        def _drive() -> None:
+            nonlocal last_send_t
+            now_t = self.gz.sim_time
+            if now_t - last_send_t >= 0.2:
+                rf = self.mav.rangefinder_m
+                rc3 = 1500
+                if rf is not None and abs(rf - target_range_m) > tolerance_m:
+                    rc3 = 1350 if rf > target_range_m else 1650
+                self.mav.send_rc_override(
+                    {1: 1500, 2: 1500, 3: rc3, 4: 1500, 5: 1500, 6: 1500}
+                )
+                last_send_t = now_t
+
+        self.mav.wait_until(
+            lambda: self.mav.rangefinder_m is not None
+            and abs(self.mav.rangefinder_m - target_range_m) <= tolerance_m,
+            sim_timeout_s=sim_timeout_s,
+            desc=f"rangefinder={target_range_m:.2f}±{tolerance_m:.2f} m",
+            on_poll=_drive,
+        )
+        self.mav.hold_rc_override(
+            {1: 1500, 2: 1500, 3: 1500, 4: 1500, 5: 1500, 6: 1500},
+            duration_sim_s=settle_sim_s,
+        )
+        assert self.mav.rangefinder_m is not None
+        return self.mav.rangefinder_m
+
+    def watch_range_maintained(
+        self,
+        target_range_m: float,
+        delta_m: float,
+        duration_sim_s: float,
+        rc_channels: Optional[dict[int, int]] = None,
+        use_mavlink: bool = False,
+    ) -> float:
+        """Assert range stays within target_range_m ± delta_m for duration_sim_s; return max error."""
+        assert self.gz is not None and self.mav is not None
+        last_send_t = -1e9
+        max_err = 0.0
+        samples = 0
+
+        def _check() -> None:
+            nonlocal last_send_t, max_err, samples
+            now_t = self.gz.sim_time
+            if rc_channels is not None and now_t - last_send_t >= 0.2:
+                self.mav.send_rc_override(rc_channels)
+                last_send_t = now_t
+
+            r = self.mav.rangefinder_m if use_mavlink else self.gz.latest_sonar_min
+            if r is not None:
+                samples += 1
+                err = abs(r - target_range_m)
+                if err > max_err:
+                    max_err = err
+                assert err <= delta_m, (
+                    f"Range {r:.3f}m deviated {err:.3f}m > {delta_m:.3f}m "
+                    f"from target {target_range_m:.3f}m at sim_t={now_t:.2f}s"
+                )
+
+        _check()
+        self.mav.sleep_sim(duration_sim_s, on_poll=_check)
+        assert samples > 0, "No range samples received during watch_range_maintained"
+        return max_err
+
     def _resolve_world_path(self) -> Path:
         world_path = Path(self.config.world)
         if world_path.is_file():

@@ -37,6 +37,7 @@ class MavClient:
         self.latest_vfr_hud: Optional[Any] = None
         self.latest_attitude: Optional[Any] = None
         self.statustext_messages: list[str] = []
+        self.params: dict[str, float] = {}
 
     def _now(self) -> tuple[float, bool]:
         """Return (current_time_s, is_sim_time)."""
@@ -137,6 +138,9 @@ class MavClient:
         elif msg_type == "STATUSTEXT":
             text = msg.text.rstrip("\x00") if isinstance(msg.text, str) else str(msg.text)
             self.statustext_messages.append(text)
+        elif msg_type == "PARAM_VALUE":
+            pid = msg.param_id.rstrip("\x00") if isinstance(msg.param_id, str) else str(msg.param_id)
+            self.params[pid] = float(msg.param_value)
 
     def poll(self, timeout_s: float = 0.05) -> list[Any]:
         """Send GCS heartbeat if due and drain pending MAVLink messages."""
@@ -430,6 +434,61 @@ class MavClient:
             int(buttons),
             int(buttons2),
         )
+
+    def clear_statustext(self) -> None:
+        """Clear accumulated STATUSTEXT messages."""
+        self.statustext_messages.clear()
+
+    def wait_statustext(
+        self,
+        substring: str,
+        sim_timeout_s: float = 20.0,
+        wall_timeout_s: float = 120.0,
+    ) -> str:
+        """Wait for a STATUSTEXT message containing substring and return it."""
+        self.wait_until(
+            lambda: any(substring in m for m in self.statustext_messages),
+            sim_timeout_s=sim_timeout_s,
+            wall_timeout_s=wall_timeout_s,
+            desc=f"STATUSTEXT containing {substring!r}",
+        )
+        for msg in self.statustext_messages:
+            if substring in msg:
+                return msg
+        raise RuntimeError(f"Unreachable: STATUSTEXT {substring!r} disappeared")
+
+    def wait_param(
+        self,
+        name: str,
+        sim_timeout_s: float = 20.0,
+        wall_timeout_s: float = 120.0,
+    ) -> float:
+        """Poll for a parameter (e.g. a Lua script param) until PARAM_VALUE is received."""
+        assert self.mav is not None
+        self.params.pop(name, None)
+        last_send_t = -1e9
+
+        def _req_if_due() -> None:
+            nonlocal last_send_t
+            now_t, _ = self._now()
+            if now_t - last_send_t >= 1.0:
+                self.mav.mav.param_request_read_send(
+                    self.mav.target_system,
+                    self.mav.target_component,
+                    name.encode("ascii"),
+                    -1,
+                )
+                last_send_t = now_t
+
+        _req_if_due()
+        self.wait_until(
+            lambda: name in self.params,
+            sim_timeout_s=sim_timeout_s,
+            wall_timeout_s=wall_timeout_s,
+            desc=f"parameter {name}",
+            on_poll=_req_if_due,
+        )
+        return self.params[name]
 
     def wait_rangefinder(
         self,
