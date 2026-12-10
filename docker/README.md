@@ -46,3 +46,20 @@ Examples:
 ./run.sh
 ./run.sh cpu bash -c 'gz sim --version'
 ```
+
+## Automated Headless Tests (`test.sh`)
+
+Run `pytest` suites using `bluerov2_sim` in an isolated-network container (safe to run alongside manual `sim.sh` or host GCS sessions):
+
+```bash
+# Run bluerov2_gz smoke tests
+./test.sh --speedup 2 -- pytest tests/ -v -s
+
+# Run Gazebo tests from an external project (e.g. surftrak2)
+./test.sh --project ~/host_ws/surftrak2 --speedup 5 -- pytest tests_gz/ -v
+```
+
+Notes:
+- Sets `real_time_factor` to `0` on a temporary copy of the world so lockstep runs at `--speedup`.
+- Captures per-test artifacts (`logs/*.BIN`, `ground_truth.csv`, `defaults.parm`, `ardusub.log`, `gazebo.log`) under `--artifacts-dir` (default: `<project_or_repo>/test_artifacts/<timestamp>`).
+- Run `./test.sh --help` for all options.

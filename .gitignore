@@ -6,3 +6,7 @@ cmake-build-debug/
 venv/
 .venv/
 runs/
+test_artifacts/
+.pytest_cache/
+__pycache__/
+*.egg-info/

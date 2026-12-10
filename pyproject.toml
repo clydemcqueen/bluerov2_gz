@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bluerov2_sim"
+version = "0.1.0"
+description = "ROS-free Python simulation harness for bluerov2_gz + ArduSub SITL"
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML>=6.0.1",
+    "pymavlink",
+    "pytest",
+    "numpy",
+]
+
+[tool.setuptools]
+packages = ["bluerov2_sim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-o cache_dir=/tmp/pytest_cache"
+filterwarnings = [
+    'ignore:Type google\.protobuf\.pyext\._message\..* uses PyType_Spec with a metaclass:DeprecationWarning',
+    'ignore:datetime\.datetime\.utcfromtimestamp\(\) is deprecated:DeprecationWarning:google\.protobuf\.internal\.well_known_types',
+]
